@@ -109,8 +109,6 @@ export default class SoundOutputOrganizerPreferences extends ExtensionPreference
     _getPulseAudioDevices() {
         const devices = [];
         const json = this._run(['pactl', '--format=json', 'list', 'cards']);
-        if (!json.trimStart().startsWith('[')) return devices;
-
         let cards;
         try {
             cards = JSON.parse(json);
@@ -123,32 +121,14 @@ export default class SoundOutputOrganizerPreferences extends ExtensionPreference
         if (json.includes('"(null)"')) this._restorePulseAudioNames(cards);
 
         for (const card of cards) {
-            const cardProps = card.properties ?? {};
-            const cardDesc = cardProps['device.description'] ?? card.name;
-            const cardPorts = card.ports ?? {};
-            if (typeof cardPorts !== 'object' || Array.isArray(cardPorts)) continue;
-
-            for (const portName in cardPorts) {
-                const portInfo = cardPorts[portName];
-                if (typeof portInfo !== 'object') continue;
-
+            const cardDesc = card.properties['device.description'] ?? card.name;
+            for (const [portName, port] of Object.entries(card.ports)) {
                 // skip unavailable ports
-                if (portInfo.availability === 'not available') continue;
-
-                // UCM and Bluetooth ports identify direction in the port name.
-                const profiles = portInfo.profiles ?? [];
-                if (!portName.startsWith('[Out] ') &&
-                    !portName.endsWith('-output') &&
-                    !profiles.some(p => p.startsWith('output:') && !p.includes('input:'))) continue;
-
-                const portDesc = portInfo.description ?? portInfo.name;
-                const key = `${portDesc}|${cardDesc}`;
-
-                devices.push({
-                    key,
-                    displayName: `${portDesc} - ${cardDesc}`,
-                    subtitle: cardDesc,
-                });
+                if (port.availability === 'not available') continue;
+                // UCM and Bluetooth ports have the direction in their name
+                const isOutput = portName.startsWith('[Out] ') || portName.endsWith('-output') ||
+                    port.profiles.some(p => p.startsWith('output:') && !p.includes('input:'));
+                if (isOutput) devices.push(this._makeDevice(port.description, cardDesc));
             }
         }
         return devices;
@@ -191,16 +171,18 @@ export default class SoundOutputOrganizerPreferences extends ExtensionPreference
                 if (port.includes('ParamAvailability:no')) continue;
 
                 const portDesc = port.match(/Route:description.*\n\s*String "(.*)"/)?.[1];
-                if (!portDesc) continue;
-
-                devices.push({
-                    key: `${portDesc}|${cardDesc}`,
-                    displayName: `${portDesc} - ${cardDesc}`,
-                    subtitle: cardDesc,
-                });
+                if (portDesc) devices.push(this._makeDevice(portDesc, cardDesc));
             }
         }
         return devices;
+    }
+
+    _makeDevice(portDesc, cardDesc) {
+        return {
+            key: `${portDesc}|${cardDesc}`,
+            displayName: `${portDesc} - ${cardDesc}`,
+            subtitle: cardDesc,
+        };
     }
 
     _run(argv) {
@@ -227,17 +209,9 @@ export default class SoundOutputOrganizerPreferences extends ExtensionPreference
                 tooltip_text: 'Show this device in Quick Settings',
             });
             visibilityToggle.connect('notify::active', () => {
-                const current = settings.get_strv('hidden-sinks');
-                if (visibilityToggle.active) {
-                    const i = current.indexOf(key);
-                    if (i > -1) {
-                        current.splice(i, 1);
-                        settings.set_strv('hidden-sinks', current);
-                    }
-                }
-                else if (!current.includes(key)) {
-                    settings.set_strv('hidden-sinks', [...current, key]);
-                }
+                const hidden = settings.get_strv('hidden-sinks').filter(k => k !== key);
+                if (!visibilityToggle.active) hidden.push(key);
+                settings.set_strv('hidden-sinks', hidden);
             });
             expanderRow.add_suffix(visibilityToggle);
 
@@ -257,10 +231,7 @@ export default class SoundOutputOrganizerPreferences extends ExtensionPreference
                     delete current[key];
                     expanderRow.title = displayName;
                 }
-                settings.set_value(
-                    'renamed-sinks',
-                    new GLib.Variant('a{ss}', current),
-                );
+                settings.set_value('renamed-sinks', new GLib.Variant('a{ss}', current));
             });
             expanderRow.add_row(entryRow);
             group.add(expanderRow);

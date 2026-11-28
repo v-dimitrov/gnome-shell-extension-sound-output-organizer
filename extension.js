@@ -34,7 +34,6 @@ export default class SoundOutputOrganizerExtension extends Extension {
         this._originalAddDevice = null;
         this._originalSync = null;
         this._originalLabels = new Map(); // device id -> original label
-        this._initId = null;
         this._appVolumeItems = null;
         this._appSeparator = null;
         this._appVolumeSection = null;
@@ -60,9 +59,7 @@ export default class SoundOutputOrganizerExtension extends Extension {
     }
 
     _initSlider() {
-        if (!Main.panel.statusArea.quickSettings || !Main.panel.statusArea.quickSettings._volumeOutput) return;
-
-        const slider = Main.panel.statusArea.quickSettings._volumeOutput._output ?? null;
+        const slider = Main.panel.statusArea.quickSettings?._volumeOutput?._output;
         if (!slider) {
             console.warn('The audio menu is not loaded. Aborting extension start.');
             return;
@@ -90,17 +87,7 @@ export default class SoundOutputOrganizerExtension extends Extension {
     _onAddDevice(id) {
         this._originalAddDevice(id);
         const item = this._slider._deviceItems.get(id);
-        if (!item) return;
-
-        const device = this._slider._control.lookup_output_id(id);
-        if (!device) return;
-
-        const key = this._getDeviceKey(device);
-
-        // keep the original label to restore it on disable() or when custom name is removed
-        if (!this._originalLabels.has(id)) this._originalLabels.set(id, item.label.text);
-
-        this._applyToItem(id, item, key);
+        if (item) this._applyToItem(id, item);
         this._updateMenuEnabled();
     }
 
@@ -110,34 +97,26 @@ export default class SoundOutputOrganizerExtension extends Extension {
     }
 
     _applyModifications() {
-        if (!this._slider || !this._slider._deviceItems) return;
-
-        // loop all current device items and apply rename/hide settings
         for (const [id, item] of this._slider._deviceItems) {
-            const device = this._slider._control.lookup_output_id(id);
-            if (!device) continue;
-            const key = this._getDeviceKey(device);
-            if (!this._originalLabels.has(id)) this._originalLabels.set(id, item.label.text);
-            this._applyToItem(id, item, key);
+            this._applyToItem(id, item);
         }
         this._updateMenuEnabled();
     }
 
-    _applyToItem(id, item, key) {
-        const hiddenSinks = this._settings.get_strv('hidden-sinks');
-        const renamedSinks = this._settings.get_value('renamed-sinks').deepUnpack();
-        item.visible = !hiddenSinks.includes(key);
-        const customName = renamedSinks[key];
-        if (customName?.trim()) {
-            item.label.text = customName.trim();
-        }
-        else if (this._originalLabels.has(id)) {
-            item.label.text = this._originalLabels.get(id);
-        }
+    _applyToItem(id, item) {
+        const device = this._slider._control.lookup_output_id(id);
+        if (!device) return;
+
+        // keep the original label to restore it on disable() or when custom name is removed
+        if (!this._originalLabels.has(id)) this._originalLabels.set(id, item.label.text);
+
+        const key = this._getDeviceKey(device);
+        const customName = this._settings.get_value('renamed-sinks').deepUnpack()[key]?.trim();
+        item.visible = !this._settings.get_strv('hidden-sinks').includes(key);
+        item.label.text = customName || this._originalLabels.get(id);
     }
 
     _updateMenuEnabled() {
-        if (!this._slider || !this._slider._deviceItems) return;
         const visibleCount = [...this._slider._deviceItems.values()].filter(i => i.visible).length;
         const hasAppVolumes = this._settings.get_boolean('show-volume-levels') && this._appVolumeItems?.size > 0;
         this._slider.menuEnabled = visibleCount > 1 || hasAppVolumes;
@@ -157,14 +136,12 @@ export default class SoundOutputOrganizerExtension extends Extension {
         delete this._slider._sync;
 
         // restore devices to their original state
-        if (this._slider._deviceItems) {
-            for (const [id, item] of this._slider._deviceItems) {
-                item.visible = true;
-                if (this._originalLabels.has(id)) item.label.text = this._originalLabels.get(id);
-            }
-            // recalc menuEnabled
-            this._slider._sync();
+        for (const [id, item] of this._slider._deviceItems) {
+            item.visible = true;
+            if (this._originalLabels.has(id)) item.label.text = this._originalLabels.get(id);
         }
+        // let GNOME recalculate menuEnabled
+        this._slider._sync();
 
         this._removeAppVolumes();
 
@@ -182,9 +159,7 @@ export default class SoundOutputOrganizerExtension extends Extension {
         this._slider.menu.addMenuItem(this._appVolumeSection, 2);
 
         const control = this._slider._control;
-        const sinkInputs = control.get_sink_inputs() || [];
-
-        for (const stream of sinkInputs) {
+        for (const stream of control.get_sink_inputs()) {
             this._addAppVolumeItem(stream);
         }
 
@@ -200,28 +175,19 @@ export default class SoundOutputOrganizerExtension extends Extension {
     _removeAppVolumes() {
         if (!this._appVolumeSection) return;
 
-        const control = this._slider._control;
-        control.disconnectObject(this);
+        this._slider._control.disconnectObject(this);
 
-        const volItems = this._appVolumeItems.values();
-        for (const item of volItems) {
-            item.destroy();
-        }
-        this._appVolumeItems = null;
+        // destroying the section also destroys the app volume items
         this._appVolumeSection.destroy();
-        this._appVolumeSection = null;
         this._appSeparator.destroy();
+        this._appVolumeSection = null;
         this._appSeparator = null;
+        this._appVolumeItems = null;
     }
 
     _onStreamAdded(id) {
-        const sinkInputs = this._slider._control.get_sink_inputs() || [];
-        for (const stream of sinkInputs) {
-            if (stream.get_id() === id) {
-                this._addAppVolumeItem(stream);
-                return;
-            }
-        }
+        const stream = this._slider._control.get_sink_inputs().find(s => s.get_id() === id);
+        if (stream) this._addAppVolumeItem(stream);
     }
 
     _onStreamRemoved(id) {
@@ -236,9 +202,7 @@ export default class SoundOutputOrganizerExtension extends Extension {
         const id = stream.get_id();
         if (this._appVolumeItems.has(id)) return;
 
-        const control = this._slider._control;
-        const maxVol = control.get_vol_max_norm();
-        const name = stream.get_name() || 'Application';
+        const maxVol = this._slider._control.get_vol_max_norm();
         const item = new PopupMenu.PopupBaseMenuItem({ activate: false });
         const vbox = new St.BoxLayout({ x_expand: true });
         if ('orientation' in vbox) {
@@ -250,18 +214,17 @@ export default class SoundOutputOrganizerExtension extends Extension {
             vbox.vertical = true;
         }
         item.add_child(vbox);
+
         const hbox = new St.BoxLayout();
-        const icon = new St.Icon({
+        hbox.add_child(new St.Icon({
             icon_name: stream.get_icon_name() || 'application-x-executable-symbolic',
             style_class: 'popup-menu-icon',
-        });
-        hbox.add_child(icon);
-        const label = new St.Label({
-            text: ` ${name}`,
+        }));
+        hbox.add_child(new St.Label({
+            text: ` ${stream.get_name() || 'Application'}`,
             y_align: Clutter.ActorAlign.CENTER,
             x_expand: true,
-        });
-        hbox.add_child(label);
+        }));
         vbox.add_child(hbox);
 
         const volSlider = new Slider(stream.get_volume() / maxVol);
