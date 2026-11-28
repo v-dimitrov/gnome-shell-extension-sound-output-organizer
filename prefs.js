@@ -119,6 +119,8 @@ export default class SoundOutputOrganizerPreferences extends ExtensionPreference
             console.warn(`Sound Output Organizer: cannot parse pactl output: ${e.message}`);
             return devices;
         }
+        // pactl JSON format replaces non-ASCII strings with "(null)" [Example: RØDE]
+        if (json.includes('"(null)"')) this._restorePulseAudioNames(cards);
 
         for (const card of cards) {
             const cardProps = card.properties ?? {};
@@ -152,6 +154,26 @@ export default class SoundOutputOrganizerPreferences extends ExtensionPreference
         return devices;
     }
 
+    _restorePulseAudioNames(cards) {
+        const cardsText = this._run(['pactl', 'list', 'cards']).split(/^Card #/m);
+        for (const card of cards) {
+            const lines = cardsText.find(text => text.startsWith(`${card.index}\n`))?.split('\n') ?? [];
+
+            if (card.properties['device.description'] === '(null)') {
+                const line = lines.find(l => l.startsWith('\t\tdevice.description = "'));
+                if (line) card.properties['device.description'] = line.slice(line.indexOf('"') + 1, -1).replaceAll('\\"', '"');
+            }
+
+            // port lines look like "\t\tanalog-output: Analog Output (type: Analog, ...)"
+            const portLines = lines.slice(lines.indexOf('\tPorts:'));
+            for (const [portName, port] of Object.entries(card.ports)) {
+                if (port.description !== '(null)') continue;
+                const line = portLines.find(l => l.startsWith(`\t\t${portName}: `));
+                if (line) port.description = line.slice(portName.length + 4, line.lastIndexOf(' ('));
+            }
+        }
+    }
+
     _getPipeWireDevices() {
         const devices = [];
         const cards = this._run(['pw-cli', 'ls', 'Device']).split(/^\s*id /m);
@@ -182,8 +204,12 @@ export default class SoundOutputOrganizerPreferences extends ExtensionPreference
     }
 
     _run(argv) {
-        const proc = Gio.Subprocess.new(argv, Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_SILENCE);
-        return proc.communicate_utf8(null, null)[1] ?? '';
+        const launcher = new Gio.SubprocessLauncher({
+            flags: Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_SILENCE,
+        });
+        // make sure to keep it in english and not change the decimal separator
+        launcher.setenv('LC_ALL', 'C', true);
+        return launcher.spawnv(argv).communicate_utf8(null, null)[1] ?? '';
     }
 
     _buildRows(group, devices, settings) {
