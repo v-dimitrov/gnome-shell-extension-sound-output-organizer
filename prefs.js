@@ -40,8 +40,8 @@ export default class SoundOutputOrganizerPreferences extends ExtensionPreference
         page.add(featuresGroup);
 
         const volLevelsRow = new Adw.SwitchRow({
-            title: 'Display volume levels',
-            subtitle: 'Shows application volume levels in Quick Settings',
+            title: 'Display volume mixer',
+            subtitle: 'Shows application volume levels in Quick Settings when more than one application is playing audio.',
         });
         volLevelsRow.active = settings.get_boolean('show-volume-levels');
         volLevelsRow.connect('notify::active', () => {
@@ -55,18 +55,42 @@ export default class SoundOutputOrganizerPreferences extends ExtensionPreference
         });
         page.add(group);
 
-        let devices = [];
-        if (GLib.find_program_in_path('pactl')) {
-            const proc = Gio.Subprocess.new(['pactl', '--format=json', 'list', 'cards'], Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_SILENCE);
-            const stdout = proc.communicate_utf8(null, null)[1];
-            if (stdout && stdout.trimStart().startsWith('[')) {
-                devices = this._parseCards(stdout);
-            }
+        const hasPWCLI = GLib.find_program_in_path('pw-cli');
+        const hasPACTL = GLib.find_program_in_path('pactl');
+
+        if (!hasPWCLI && !hasPACTL) {
+            const messageRow = new Adw.PreferencesRow();
+            messageRow.child = new Gtk.Label({
+                label: '⛔ Missing tools: `pw-cli` (from pipewire) or `pactl` (from pulseaudio)!\n\n' +
+                    'Please install the following packages for your preferred audio system:\n\n' +
+                    '🔈 For PipeWire:\n' +
+                    '\t• Make sure `pipewire` package is installed.\n' +
+                    '\t\t• On Fedora additionally install `pipewire-utils`.\n' +
+                    '\t\t• On openSUSE additionally install `pipewire-tools`.\n' +
+                    '\t\t• On Debian/Ubuntu make sure `pipewire-bin` is installed.\n' +
+                    '\t• Finally, make sure the PipeWire daemon is running.\n\n' +
+                    '🔈 For PulseAudio:\n' +
+                    '\t• Make sure `pulseaudio` package is installed.\n' +
+                    '\t• Additionally install `pulseaudio-utils` (or `libpulse` if unavailable).\n' +
+                    '\t• Finally, make sure the PulseAudio daemon is running.\n\n' +
+                    '✅ Once the necessary packages are installed, restart your gnome session and open these preferences again to be able to manage your sound output devices.',
+                xalign: 0,
+                wrap: true,
+                selectable: true,
+                margin_top: 12,
+                margin_bottom: 12,
+                margin_start: 12,
+                margin_end: 12,
+            });
+            group.add(messageRow);
+            return;
         }
+
+        const devices = this._getDevices(hasPWCLI, hasPACTL);
         if (devices.length < 1) {
             group.add(new Adw.ActionRow({
-                title: 'No sound output devices found',
-                subtitle: 'Make sure PipeWire / PulseAudio is running',
+                title: 'No sound output devices found.',
+                subtitle: 'Make sure your PipeWire/PulseAudio daemon is running.',
             }));
             return;
         }
@@ -74,9 +98,28 @@ export default class SoundOutputOrganizerPreferences extends ExtensionPreference
         this._buildRows(group, devices, settings);
     }
 
-    _parseCards(json) {
+    _getDevices(hasPWCLI, hasPACTL) {
+        if (hasPWCLI) {
+            const devices = this._getPipeWireDevices();
+            if (devices.length > 0) return devices;
+        }
+        return hasPACTL ? this._getPulseAudioDevices() : [];
+    }
+
+    _getPulseAudioDevices() {
         const devices = [];
-        const cards = JSON.parse(json);
+        const json = this._run(['pactl', '--format=json', 'list', 'cards']);
+        if (!json.trimStart().startsWith('[')) return devices;
+
+        let cards;
+        try {
+            cards = JSON.parse(json);
+        }
+        catch (e) {
+            console.warn(`Sound Output Organizer: cannot parse pactl output: ${e.message}`);
+            return devices;
+        }
+
         for (const card of cards) {
             const cardProps = card.properties ?? {};
             const cardDesc = cardProps['device.description'] ?? card.name;
@@ -107,6 +150,40 @@ export default class SoundOutputOrganizerPreferences extends ExtensionPreference
             }
         }
         return devices;
+    }
+
+    _getPipeWireDevices() {
+        const devices = [];
+        const cards = this._run(['pw-cli', 'ls', 'Device']).split(/^\s*id /m);
+        for (const card of cards) {
+            if (!card.includes('media.class = "Audio/Device"')) continue;
+
+            const cardId = card.match(/^(\d+),/)?.[1];
+            const cardDesc = card.match(/device\.description = "(.*)"/)?.[1];
+            if (!cardId || !cardDesc) continue;
+
+            const ports = this._run(['pw-cli', 'enum-params', cardId, 'EnumRoute']).split(/^\s*Object:/m);
+            for (const port of ports) {
+                // skip input and unavailable ports
+                if (!port.includes('Direction:Output')) continue;
+                if (port.includes('ParamAvailability:no')) continue;
+
+                const portDesc = port.match(/Route:description.*\n\s*String "(.*)"/)?.[1];
+                if (!portDesc) continue;
+
+                devices.push({
+                    key: `${portDesc}|${cardDesc}`,
+                    displayName: `${portDesc} - ${cardDesc}`,
+                    subtitle: cardDesc,
+                });
+            }
+        }
+        return devices;
+    }
+
+    _run(argv) {
+        const proc = Gio.Subprocess.new(argv, Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_SILENCE);
+        return proc.communicate_utf8(null, null)[1] ?? '';
     }
 
     _buildRows(group, devices, settings) {
