@@ -208,11 +208,18 @@ export default class SoundOutputOrganizerPreferences extends ExtensionPreference
                 valign: Gtk.Align.CENTER,
                 tooltip_text: 'Show this device in Quick Settings',
             });
+            // dim hidden devices so they stand out from the visible ones
+            const updateDimmed = () => {
+                if (visibilityToggle.active) expanderRow.remove_css_class('dim-label');
+                else expanderRow.add_css_class('dim-label');
+            };
             visibilityToggle.connect('notify::active', () => {
                 const hidden = settings.get_strv('hidden-sinks').filter(k => k !== key);
                 if (!visibilityToggle.active) hidden.push(key);
                 settings.set_strv('hidden-sinks', hidden);
+                updateDimmed();
             });
+            updateDimmed();
             expanderRow.add_suffix(visibilityToggle);
 
             // allow assigning a custom name to the device
