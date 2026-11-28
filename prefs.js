@@ -131,7 +131,30 @@ export default class SoundOutputOrganizerPreferences extends ExtensionPreference
                 if (isOutput) devices.push(this._makeDevice(port.description, cardDesc));
             }
         }
-        return devices;
+        return [...devices, ...this._getPulseAudioVirtualSinks()];
+    }
+
+    // virtual sinks (for example EasyEffects) have no ports, GNOME lists them by their own description
+    _getPulseAudioVirtualSinks() {
+        let sinks;
+        try {
+            sinks = JSON.parse(this._run(['pactl', '--format=json', 'list', 'sinks']));
+        }
+        catch (e) {
+            console.warn(`Sound Output Organizer: cannot parse pactl output: ${e.message}`);
+            return [];
+        }
+        const virtualSinks = sinks.filter(sink => sink.ports.length === 0);
+
+        if (virtualSinks.some(sink => sink.description === '(null)')) {
+            const sinksText = this._run(['pactl', 'list', 'sinks']).split(/^Sink #/m);
+            for (const sink of virtualSinks.filter(s => s.description === '(null)')) {
+                const lines = sinksText.find(text => text.startsWith(`${sink.index}\n`))?.split('\n') ?? [];
+                const line = lines.find(l => l.startsWith('\tDescription: '));
+                if (line) sink.description = line.slice('\tDescription: '.length);
+            }
+        }
+        return virtualSinks.map(sink => this._makeDevice(sink.description));
     }
 
     _restorePulseAudioNames(cards) {
@@ -174,14 +197,23 @@ export default class SoundOutputOrganizerPreferences extends ExtensionPreference
                 if (portDesc) devices.push(this._makeDevice(portDesc, cardDesc));
             }
         }
+
+        // virtual sinks (e.g. EasyEffects) don't belong to a card, GNOME lists them by their own description
+        const nodes = this._run(['pw-cli', 'ls', 'Node']).split(/^\s*id /m);
+        for (const node of nodes) {
+            if (!node.includes('media.class = "Audio/Sink"') || node.includes('device.id = ')) continue;
+            const nodeDesc = node.match(/node\.description = "(.*)"/)?.[1];
+            if (nodeDesc) devices.push(this._makeDevice(nodeDesc));
+        }
         return devices;
     }
 
+    // the key must match _getDeviceKey() in extension.js
     _makeDevice(portDesc, cardDesc) {
         return {
-            key: `${portDesc}|${cardDesc}`,
-            displayName: `${portDesc} - ${cardDesc}`,
-            subtitle: cardDesc,
+            key: cardDesc ? `${portDesc}|${cardDesc}` : portDesc,
+            displayName: cardDesc ? `${portDesc} - ${cardDesc}` : portDesc,
+            subtitle: cardDesc ?? 'Virtual device',
         };
     }
 
