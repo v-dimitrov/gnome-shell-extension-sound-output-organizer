@@ -37,7 +37,6 @@ export default class SoundOutputOrganizerExtension extends Extension {
         this._appVolumeItems = null;
         this._appSeparator = null;
         this._appVolumeSection = null;
-        // wait for quick settings to load async so we can patch them
         this._initId = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
             this._initId = null;
             this._initSlider();
@@ -61,7 +60,7 @@ export default class SoundOutputOrganizerExtension extends Extension {
     _initSlider() {
         const slider = Main.panel.statusArea.quickSettings?._volumeOutput?._output;
         if (!slider) {
-            console.warn('The audio menu is not loaded. Aborting extension start.');
+            console.warn('Sound Output Organizer: the audio menu is not loaded. Aborting extension start.');
             return;
         }
 
@@ -69,15 +68,12 @@ export default class SoundOutputOrganizerExtension extends Extension {
         this._originalAddDevice = slider._addDevice.bind(slider);
         this._originalSync = slider._sync.bind(slider);
 
-        // hijack stock GNOME events with our own to enforce the user settings
         slider._addDevice = id => this._onAddDevice(id);
         slider._sync = () => this._onSync();
 
-        // apply current settings to devices that are already in the menu
         this._applyModifications();
         this._initAppVolumes();
 
-        // reapply on settings change
         this._settings.connectObject('changed', () => {
             this._applyModifications();
             this._syncAppVolumes();
@@ -87,7 +83,9 @@ export default class SoundOutputOrganizerExtension extends Extension {
     _onAddDevice(id) {
         this._originalAddDevice(id);
         const item = this._slider._deviceItems.get(id);
-        if (item) this._applyToItem(id, item);
+        if (item) {
+            this._applyToItem(id, item);
+        }
         this._updateMenuEnabled();
     }
 
@@ -105,10 +103,14 @@ export default class SoundOutputOrganizerExtension extends Extension {
 
     _applyToItem(id, item) {
         const device = this._slider._control.lookup_output_id(id);
-        if (!device) return;
+        if (!device) {
+            return;
+        }
 
         // keep the original label to restore it on disable() or when custom name is removed
-        if (!this._originalLabels.has(id)) this._originalLabels.set(id, item.label.text);
+        if (!this._originalLabels.has(id)) {
+            this._originalLabels.set(id, item.label.text);
+        }
 
         const key = this._getDeviceKey(device);
         const customName = this._settings.get_value('renamed-sinks').deepUnpack()[key]?.trim();
@@ -117,7 +119,7 @@ export default class SoundOutputOrganizerExtension extends Extension {
     }
 
     _updateMenuEnabled() {
-        const visibleCount = [...this._slider._deviceItems.values()].filter(i => i.visible).length;
+        const visibleCount = [...this._slider._deviceItems.values()].filter(item => item.visible).length;
         const hasAppVolumes = this._settings.get_boolean('show-volume-levels') && this._appVolumeItems?.size > 0;
         this._slider.menuEnabled = visibleCount > 1 || hasAppVolumes;
     }
@@ -129,16 +131,18 @@ export default class SoundOutputOrganizerExtension extends Extension {
     }
 
     _restoreSlider() {
-        if (!this._slider) return;
+        if (!this._slider) {
+            return;
+        }
 
-        // revert to the original GNOME methods
         delete this._slider._addDevice;
         delete this._slider._sync;
 
-        // restore devices to their original state
         for (const [id, item] of this._slider._deviceItems) {
             item.visible = true;
-            if (this._originalLabels.has(id)) item.label.text = this._originalLabels.get(id);
+            if (this._originalLabels.has(id)) {
+                item.label.text = this._originalLabels.get(id);
+            }
         }
         // let GNOME recalculate menuEnabled
         this._slider._sync();
@@ -164,8 +168,8 @@ export default class SoundOutputOrganizerExtension extends Extension {
         }
 
         control.connectObject(
-            'stream-added', (c, id) => this._onStreamAdded(id),
-            'stream-removed', (c, id) => this._onStreamRemoved(id),
+            'stream-added', (_control, id) => this._onStreamAdded(id),
+            'stream-removed', (_control, id) => this._onStreamRemoved(id),
             this
         );
 
@@ -173,7 +177,9 @@ export default class SoundOutputOrganizerExtension extends Extension {
     }
 
     _removeAppVolumes() {
-        if (!this._appVolumeSection) return;
+        if (!this._appVolumeSection) {
+            return;
+        }
 
         this._slider._control.disconnectObject(this);
 
@@ -186,13 +192,17 @@ export default class SoundOutputOrganizerExtension extends Extension {
     }
 
     _onStreamAdded(id) {
-        const stream = this._slider._control.get_sink_inputs().find(s => s.get_id() === id);
-        if (stream) this._addAppVolumeItem(stream);
+        const stream = this._slider._control.get_sink_inputs().find(sinkInput => sinkInput.get_id() === id);
+        if (stream) {
+            this._addAppVolumeItem(stream);
+        }
     }
 
     _onStreamRemoved(id) {
         const item = this._appVolumeItems.get(id);
-        if (!item) return;
+        if (!item) {
+            return;
+        }
         item.destroy();
         this._appVolumeItems.delete(id);
         this._syncAppVolumes();
@@ -200,45 +210,47 @@ export default class SoundOutputOrganizerExtension extends Extension {
 
     _addAppVolumeItem(stream) {
         const id = stream.get_id();
-        if (this._appVolumeItems.has(id)) return;
+        if (this._appVolumeItems.has(id)) {
+            return;
+        }
 
-        const maxVol = this._slider._control.get_vol_max_norm();
+        const maxVolume = this._slider._control.get_vol_max_norm();
         const item = new PopupMenu.PopupBaseMenuItem({ activate: false });
-        const vbox = new St.BoxLayout({ x_expand: true });
-        if ('orientation' in vbox) {
+        const verticalBox = new St.BoxLayout({ x_expand: true });
+        if ('orientation' in verticalBox) {
             // gnome >= 51
-            vbox.orientation = Clutter.Orientation.VERTICAL;
+            verticalBox.orientation = Clutter.Orientation.VERTICAL;
         }
         else {
             // gnome <= 50
-            vbox.vertical = true;
+            verticalBox.vertical = true;
         }
-        item.add_child(vbox);
+        item.add_child(verticalBox);
 
-        const hbox = new St.BoxLayout();
-        hbox.add_child(new St.Icon({
+        const horizontalBox = new St.BoxLayout();
+        horizontalBox.add_child(new St.Icon({
             icon_name: stream.get_icon_name() || 'application-x-executable-symbolic',
             style_class: 'popup-menu-icon',
         }));
-        hbox.add_child(new St.Label({
+        horizontalBox.add_child(new St.Label({
             text: ` ${stream.get_name() || 'Application'}`,
             y_align: Clutter.ActorAlign.CENTER,
             x_expand: true,
         }));
-        vbox.add_child(hbox);
+        verticalBox.add_child(horizontalBox);
 
-        const volSlider = new Slider(stream.get_volume() / maxVol);
-        vbox.add_child(volSlider);
+        const volumeSlider = new Slider(stream.get_volume() / maxVolume);
+        verticalBox.add_child(volumeSlider);
 
-        volSlider.connect('notify::value', () => {
-            stream.set_volume(Math.round(volSlider.value * maxVol));
+        volumeSlider.connect('notify::value', () => {
+            stream.set_volume(Math.round(volumeSlider.value * maxVolume));
             stream.push_volume();
         });
 
         stream.connectObject('notify::volume', () => {
-            const v = stream.get_volume() / maxVol;
-            if (Math.abs(volSlider.value - v) > 0.005) {
-                volSlider.value = v;
+            const volume = stream.get_volume() / maxVolume;
+            if (Math.abs(volumeSlider.value - volume) > 0.005) {
+                volumeSlider.value = volume;
             }
         }, item);
 
@@ -248,7 +260,9 @@ export default class SoundOutputOrganizerExtension extends Extension {
     }
 
     _syncAppVolumes() {
-        if (!this._appVolumeSection) return;
+        if (!this._appVolumeSection) {
+            return;
+        }
         const enabled = this._settings.get_boolean('show-volume-levels');
         const visible = enabled && this._appVolumeItems.size > 1;
         this._appSeparator.visible = visible;
