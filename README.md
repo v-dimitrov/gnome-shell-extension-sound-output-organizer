@@ -8,6 +8,9 @@ Device detection supports traditional PulseAudio profiles, PipeWire UCM outputs,
 
 <img width="686" height="594" alt="screen-prefs" src="https://github.com/user-attachments/assets/d5977b10-ce33-4fa7-a043-1f0789bebe37" />
 
+## Device detection troubleshooting
+Preferences require `pw-cli` or `pactl` to list sound output devices. Install PipeWire and its utilities (`pipewire-utils` on Fedora, `pipewire-tools` on openSUSE, or `pipewire-bin` on Debian/Ubuntu), or install PulseAudio and `pulseaudio-utils` (or `libpulse` if unavailable). Make sure the corresponding audio daemon is running, then restart your GNOME session and reopen preferences.
+
 ## Online install
 - Online install: this extension is available on [GNOME Extensions Website](https://extensions.gnome.org/extension/10341/sound-output-organizer/).
 
